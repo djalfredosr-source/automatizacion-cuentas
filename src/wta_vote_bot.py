@@ -1,241 +1,242 @@
 """
 ╔══════════════════════════════════════════════════════════════╗
-║          🗳️ WTA VOTE BOT — Sistema de Votos Automatizado    ║
-║        Selección de Categorías y Candidatos Premium          ║
-║        Stealth Decoy (Votos de camuflaje) para Sigilo        ║
+║      🗳️ WTA VOTE BOT — Sistema de Votos (Selenium Sync)     ║
+║      Categorías objetivo + Votos señuelo de camuflaje        ║
 ╚══════════════════════════════════════════════════════════════╝
 """
 
-import asyncio
+import time
 import random
-from src.config import SYSTEM_CONFIG, colorize
+
+from selenium.webdriver.common.by import By
+
+from src.config import colorize
+from src.browser_manager import random_delay, find_element_with_text
+
 
 class WTAVoteBot:
-    def __init__(self, ctx_id, page, record):
-        self.ctx_id = ctx_id
-        self.page = page
-        self.record = record
-        
-    def _log(self, message, level="info"):
-        prefix = colorize(f"[Contexto {self.ctx_id}]", "bold")
-        print(f"  {prefix} {colorize(message, level)}")
+    """Bot SINCRÓNICO para votación en World Travel Awards."""
 
-    async def vote(self):
+    def __init__(self, ctx_id, driver, record):
+        self.ctx_id = ctx_id
+        self.driver = driver
+        self.record = record
+
+    def vote(self):
+        """Flujo completo: cargar página, votar targets, votar señuelos."""
         self._log("🗳️ Iniciando Fase 3 (Votación WTA)...")
-        
+
         try:
-            # 1. Navegar a la página de votación si no estamos en ella
             vote_url = "https://www.worldtravelawards.com/vote-r12#votenow"
-            if "vote-r12" not in self.page.url:
-                await self.page.goto(vote_url, wait_until="domcontentloaded")
-            else:
-                try:
-                    await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
-                except Exception:
-                    pass
-                    
+            if "vote-r12" not in self.driver.current_url:
+                self.driver.get(vote_url)
             self._log("📄 Página de votación cargada")
-            await asyncio.sleep(1.5)
-            
-            # Definir objetivos y candidatos
+            random_delay(1.5, 3.0)
+
             south_america_targets = [
                 ("South America's Leading Adventure Tour Operator", "Machu Travel Peru"),
                 ("South America's Leading Destination Management Company", "Machu Travel Peru"),
                 ("South America's Leading Tour Operator", "Machu Travel Peru"),
-                ("South America's Leading Travel Agency", "Machu Travel Peru")
+                ("South America's Leading Travel Agency", "Machu Travel Peru"),
             ]
-            
             peru_targets = [
                 ("Peru's Leading Destination Management Company", "Machu Travel Peru"),
                 ("Peru's Leading Tour Operator", "Machu Travel Peru"),
-                ("Peru's Leading Travel Agency", "Cusco Peru Travel")
+                ("Peru's Leading Travel Agency", "Cusco Peru Travel"),
             ]
-            
-            # --- Votación de Sudamérica ---
-            self._log("🌎 Cargando categorías de Sudamérica...")
-            # Clicar en SOUTH AMERICA en el menú lateral para asegurar la carga
-            try:
-                sa_menu = self.page.locator('a', has_text="SOUTH AMERICA").first
-                await sa_menu.wait_for(state="visible", timeout=5000)
-                await sa_menu.click()
-                # Espera de transición segura para que el AJAX cargue las categorías de Sudamérica
-                await asyncio.sleep(2.0)
-            except Exception as e:
-                self._log(f"⚠ No se pudo hacer clic en el menú SOUTH AMERICA: {e}", "warning")
-                
+
+            # Sudamérica
+            self._log("🌎 Votando categorías de Sudamérica...")
+            self._click_menu("SOUTH AMERICA")
             for category, nominee in south_america_targets:
-                await self._process_vote(category, nominee)
-                
-            # --- Votación de Perú ---
-            self._log("🇵🇪 Cargando categorías de Perú...")
-            try:
-                peru_menu = self.page.locator('a', has_text="Peru").first
-                await peru_menu.wait_for(state="visible", timeout=5000)
-                await peru_menu.click()
-                # Espera de transición segura para que carguen las categorías de Perú
-                await asyncio.sleep(2.0)
-            except Exception as e:
-                self._log(f"⚠ No se pudo hacer clic en el menú de Perú: {e}", "warning")
-                
+                self._process_vote(category, nominee)
+
+            # Perú
+            self._log("🇵🇪 Votando categorías de Perú...")
+            self._click_menu("Peru")
             for category, nominee in peru_targets:
-                await self._process_vote(category, nominee)
-                
-            # --- Votación Señuelo (Decoys) en Sudamérica ---
+                self._process_vote(category, nominee)
+
+            # Votos señuelo
             decoy_count = random.randint(7, 12)
-            self._log(f"🎭 Iniciando {decoy_count} votos señuelo para pasar desapercibido...")
-            await self._run_decoys(count=decoy_count)
-            
-            self._log("✅ Proceso de votación completado exitosamente", "success")
+            self._log(f"🎭 Iniciando {decoy_count} votos señuelo de camuflaje...")
+            self._run_decoys(count=decoy_count)
+
+            self._log("✅ Votación completada exitosamente", "success")
             return True
-            
+
         except Exception as e:
-            self._log(f"❌ Error en Fase de Votación: {e}", "error")
-            raise e
-            
-    async def _process_vote(self, category, nominee):
-        self._log(f"🔍 Buscando categoría: '{category}'...")
+            self._log(f"❌ Error en votación: {e}", "error")
+            raise
+
+    def _click_menu(self, menu_text):
+        """Hace clic en un elemento del menú lateral por texto."""
         try:
-            # Esperar de manera activa a que el enlace de la categoría sea visible (hasta 4 segundos)
-            link = self.page.locator(f'a:has-text("{category}")').first
-            try:
-                await link.wait_for(state="visible", timeout=4000)
-                await link.scroll_into_view_if_needed()
-            except Exception:
-                pass
-                
-            if await link.is_visible():
-                await link.click()
-                await asyncio.sleep(1.2)
-                
-                # Esperar a que la lista de nominados se cargue y sea visible
-                nominee_label = self.page.locator(f'label:has-text("{nominee}")').first
+            links = self.driver.find_elements(By.TAG_NAME, "a")
+            for link in links:
                 try:
-                    await nominee_label.wait_for(state="visible", timeout=3000)
+                    if menu_text.lower() in link.text.lower() and link.is_displayed():
+                        link.click()
+                        random_delay(2.0, 3.0)
+                        return
                 except Exception:
                     pass
-                    
-                if not await nominee_label.is_visible():
-                    nominee_label = self.page.locator(f'text="{nominee}"').first
-                    try:
-                        await nominee_label.wait_for(state="visible", timeout=1500)
-                    except Exception:
-                        pass
-                    
-                if await nominee_label.is_visible():
-                    await nominee_label.click()
-                    self._log(f"✅ Voto registrado para '{nominee}' en '{category}'", "success")
-                    await asyncio.sleep(1.5)
-                else:
-                    self._log(f"⚠ Nominado '{nominee}' no encontrado en esta categoría.", "warning")
-            else:
-                self._log(f"⏭ Categoría '{category}' ya votada o no visible en el listado.", "warning")
+            self._log(f"⚠ Menú '{menu_text}' no encontrado", "warning")
         except Exception as e:
-            self._log(f"⚠ Error al procesar voto para '{category}': {e}", "warning")
-            
-    async def _run_decoys(self, count=12):
-        """
-        Regresa a Sudamérica y realiza de 7 a 12 votos señuelo consecutivos de forma orgánica,
-        permitiendo que la página avance de categoría automáticamente tras cada clic.
-        """
-        try:
-            # 1. Asegurar que regresamos a Sudamérica en la barra lateral
-            try:
-                self._log("🌎 Regresando a Sudamérica para votos señuelo...")
-                sa_menu = self.page.locator('a', has_text="SOUTH AMERICA").first
-                await sa_menu.wait_for(state="visible", timeout=5000)
-                await sa_menu.click()
-                await asyncio.sleep(2.0)
-            except Exception as e:
-                self._log(f"⚠ No se pudo hacer clic en el menú SOUTH AMERICA: {e}", "warning")
+            self._log(f"⚠ Error al clicar menú '{menu_text}': {e}", "warning")
 
-            # 2. Obtener todos los enlaces de categorías pendientes en la vista actual
-            links_locator = self.page.locator('ol a, .outstanding-votes a, #outstanding_votes a')
-            count_links = await links_locator.count()
-            if count_links == 0:
-                self._log("No se encontraron categorías pendientes para votos señuelo.", "warning")
+    def _process_vote(self, category, nominee):
+        """Vota por un nominado específico en una categoría."""
+        self._log(f"🔍 Buscando categoría: '{category}'...")
+        try:
+            # Buscar enlace de categoría
+            cat_link = self._find_link_with_text(category)
+            if not cat_link:
+                self._log(f"⏭ Categoría '{category}' no visible o ya votada.", "warning")
                 return
-                
-            targets = [
+
+            try:
+                self.driver.execute_script(
+                    "arguments[0].scrollIntoView({block:'center'});", cat_link
+                )
+                time.sleep(0.3)
+            except Exception:
+                pass
+            cat_link.click()
+            random_delay(1.0, 2.0)
+
+            # Buscar el nominado (label con ese texto)
+            nominee_el = self._find_label_or_text(nominee)
+            if nominee_el:
+                nominee_el.click()
+                self._log(f"✅ Voto para '{nominee}' en '{category}'", "success")
+                random_delay(1.0, 2.0)
+            else:
+                self._log(f"⚠ Nominado '{nominee}' no encontrado.", "warning")
+
+        except Exception as e:
+            self._log(f"⚠ Error al procesar voto '{category}': {e}", "warning")
+
+    def _run_decoys(self, count=12):
+        """Realiza votos señuelo en categorías aleatorias para camuflaje."""
+        try:
+            self._log("🌎 Regresando a Sudamérica para señuelos...")
+            self._click_menu("SOUTH AMERICA")
+
+            target_names = {
                 "South America's Leading Adventure Tour Operator",
                 "South America's Leading Destination Management Company",
                 "South America's Leading Tour Operator",
                 "South America's Leading Travel Agency",
                 "Peru's Leading Destination Management Company",
                 "Peru's Leading Tour Operator",
-                "Peru's Leading Travel Agency"
-            ]
-            
-            # Buscar una categoría inicial que no sea objetivo estratégico para arrancar el ciclo
-            start_category = None
-            for i in range(count_links):
-                link = links_locator.nth(i)
-                text = await link.inner_text()
-                text = text.strip()
-                if text and not any(t in text for t in targets):
-                    start_category = text
-                    break
-                    
-            if not start_category:
-                self._log("No hay categorías señuelo independientes disponibles para iniciar.", "warning")
-                return
-                
-            self._log(f"🚀 Iniciando ciclo de {count} votos señuelo secuenciales con la categoría: '{start_category}'")
-            
-            # Clicar en la categoría inicial para cargarla en pantalla
-            link = self.page.locator(f'a:has-text("{start_category}")').first
-            try:
-                await link.wait_for(state="visible", timeout=4000)
-                await link.scroll_into_view_if_needed()
-            except Exception:
-                pass
-                
-            await link.click()
-            await asyncio.sleep(1.5)
-            
-            # Realizar el bucle secuencial (7 a 12 clicks)
-            voted_count = 0
-            for step in range(count):
-                # Localizar los nominados en la categoría actualmente visible
-                nominee_labels = self.page.locator('form label, .nominees label, input[type="radio"] + label')
+                "Peru's Leading Travel Agency",
+            }
+
+            # Obtener todos los enlaces de categorías disponibles
+            all_links = self.driver.find_elements(By.CSS_SELECTOR, "ol a, .outstanding-votes a, #outstanding_votes a")
+            if not all_links:
+                # Fallback: buscar cualquier enlace en la lista de votación
+                all_links = self.driver.find_elements(By.CSS_SELECTOR, "li a")
+
+            # Filtrar categorías que NO son nuestros objetivos estratégicos
+            decoy_categories = []
+            for link in all_links:
                 try:
-                    await nominee_labels.first.wait_for(state="visible", timeout=6000)
+                    text = link.text.strip()
+                    if text and not any(t in text for t in target_names):
+                        decoy_categories.append(text)
                 except Exception:
                     pass
-                    
-                nom_count = await nominee_labels.count()
-                if nom_count == 0:
-                    self._log("⏹ No se encontraron más nominados visibles. Finalizando camuflaje.", "dim")
-                    break
-                    
-                # Filtrar opciones reales excluyendo la opción de omitir / saltar ("skip")
-                options = []
-                for idx in range(nom_count):
-                    lbl = nominee_labels.nth(idx)
-                    txt = await lbl.inner_text()
-                    txt_lower = txt.lower().strip()
-                    if "skip" not in txt_lower and "saltar" not in txt_lower:
-                        options.append(lbl)
-                        
-                # Si por algún motivo no hay opciones normales, usar todas
-                if not options:
-                    options = [nominee_labels.nth(idx) for idx in range(nom_count)]
-                    
-                selected_nom = random.choice(options)
-                nom_name = await selected_nom.inner_text()
-                
-                # Simular tiempo de decisión humana rápida (1.2 a 2.2 segundos)
-                delay = random.uniform(1.2, 2.2)
-                await asyncio.sleep(delay)
-                
-                # Votar (esto envía el formulario por AJAX y carga automáticamente la siguiente categoría)
-                await selected_nom.click()
-                voted_count += 1
-                self._log(f"🎭 Voto señuelo {voted_count}/{count} registrado -> '{nom_name.strip()}'", "dim")
-                
-                # Esperar la carga de la siguiente categoría en secuencia
-                await asyncio.sleep(1.5)
-                
-            self._log(f"✅ Bucle de camuflaje señuelo completado. Se simularon {voted_count} votos exitosamente.", "success")
-            
+
+            if not decoy_categories:
+                self._log("No hay categorías señuelo disponibles.", "warning")
+                return
+
+            self._log(f"🚀 Iniciando {count} votos señuelo...")
+            voted = 0
+
+            for step in range(count):
+                # Escoger una categoría aleatoria
+                category = random.choice(decoy_categories)
+                cat_link = self._find_link_with_text(category)
+                if not cat_link:
+                    continue
+
+                try:
+                    self.driver.execute_script(
+                        "arguments[0].scrollIntoView({block:'center'});", cat_link
+                    )
+                    time.sleep(0.3)
+                    cat_link.click()
+                    random_delay(1.0, 2.0)
+                except Exception:
+                    continue
+
+                # Escoger un nominado aleatorio
+                labels = self.driver.find_elements(
+                    By.CSS_SELECTOR,
+                    'form label, .nominees label, input[type="radio"] + label'
+                )
+                valid_labels = []
+                for lbl in labels:
+                    try:
+                        txt = lbl.text.strip().lower()
+                        if txt and "skip" not in txt and "saltar" not in txt and lbl.is_displayed():
+                            valid_labels.append(lbl)
+                    except Exception:
+                        pass
+
+                if not valid_labels:
+                    continue
+
+                chosen = random.choice(valid_labels)
+                nom_name = chosen.text.strip()
+                delay = random.uniform(1.2, 2.5)
+                time.sleep(delay)
+
+                try:
+                    chosen.click()
+                    voted += 1
+                    self._log(f"🎭 Señuelo {voted}/{count} → '{nom_name}'", "dim")
+                    random_delay(1.0, 2.0)
+                except Exception:
+                    pass
+
+            self._log(f"✅ Ciclo señuelo completado. {voted} votos simulados.", "success")
+
         except Exception as e:
-            self._log(f"⚠ Error en el bucle secuencial de votos señuelo: {e}", "warning")
+            self._log(f"⚠ Error en señuelos: {e}", "warning")
+
+    def _find_link_with_text(self, text):
+        """Busca un <a> cuyo texto contenga el valor dado."""
+        try:
+            links = self.driver.find_elements(By.TAG_NAME, "a")
+            for link in links:
+                try:
+                    if text.lower() in link.text.lower() and link.is_displayed():
+                        return link
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return None
+
+    def _find_label_or_text(self, text):
+        """Busca un <label> o elemento de texto con el valor dado."""
+        try:
+            for selector in ['form label', '.nominees label', 'label']:
+                els = self.driver.find_elements(By.CSS_SELECTOR, selector)
+                for el in els:
+                    try:
+                        if text.lower() in el.text.lower() and el.is_displayed():
+                            return el
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        return None
+
+    def _log(self, message, level="info"):
+        prefix = colorize(f"[Contexto {self.ctx_id}]", "bold")
+        print(f"  {prefix} {colorize(message, level)}")

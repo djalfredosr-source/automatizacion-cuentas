@@ -1,444 +1,351 @@
 """
 ╔══════════════════════════════════════════════════════════════╗
-║           🏆 WTA BOT — Registro en World Travel Awards      ║
-║        Selectores reales · País VPN · reCAPTCHA manual       ║
-║        Reutiliza contexto/página de Outlook                  ║
+║      🏆 WTA BOT — Registro en World Travel Awards (Sync)    ║
+║      Selenium · Selectores reales · País por IP/VPN          ║
 ╚══════════════════════════════════════════════════════════════╝
 """
 
+import time
 import random
-import asyncio
-from src.config import SYSTEM_CONFIG, VPN_TO_COUNTRY, colorize, await_operator_confirmation, CANCEL_REQUESTS
-from src.captcha_solver import CaptchaSolver
 
+from selenium.webdriver.common.by import By
 
-# ═══════════════════════════════════════════════════════════════
-# SELECTORES REALES DEL FORMULARIO WTA — Fácil mantenimiento
-# ═══════════════════════════════════════════════════════════════
+from src.config import SYSTEM_CONFIG, VPN_TO_COUNTRY, colorize, operator_confirmation_sync, CANCEL_REQUESTS
+from src.browser_manager import (
+    human_type, random_delay, wait_for_element,
+    find_element_multi, click_element, select_option_by_label
+)
+
 
 WTA_SELECTORS = {
-    # ─── Your Details ──────────────────────────────────────────
     "first_name": 'input[name="firstname"], input[name="first_name"], '
-                  'input[id*="first"], input[placeholder*="First"]',           # SELECTOR: wta_first_name
-
+                  'input[id*="first"], input[placeholder*="First"]',
     "last_name":  'input[name="lastname"], input[name="last_name"], '
-                  'input[id*="last"], input[placeholder*="Last"]',             # SELECTOR: wta_last_name
-
-    "country":    'select[name="country"], select[name="country_id"], '
-                  'select[id*="country"]',                                      # SELECTOR: wta_country
-
-    # ─── Login Details ─────────────────────────────────────────
-    "email":      'input[name="email"], input[type="email"]',                  # SELECTOR: wta_email
-
-    "password":   'input[name="password"], input[type="password"]',            # SELECTOR: wta_password
-
-    # ─── reCAPTCHA ─────────────────────────────────────────────
-    "recaptcha_iframe": 'iframe[src*="recaptcha"], iframe[title*="reCAPTCHA"]',  # SELECTOR: wta_recaptcha
-
-    # ─── Submit ────────────────────────────────────────────────
-    "submit":     'button[type="submit"], input[type="submit"], '
-                  'button:has-text("SUBMIT"), button:has-text("Submit")',       # SELECTOR: wta_submit
-
-    # ─── Cloudflare ────────────────────────────────────────────
+                  'input[id*="last"], input[placeholder*="Last"]',
+    "country":    'select[name="country"], select[name="country_id"], select[id*="country"]',
+    "email":      'input[name="email"], input[type="email"]',
+    "password":   'input[name="password"], input[type="password"]',
+    "recaptcha_iframe": 'iframe[src*="recaptcha"], iframe[title*="reCAPTCHA"]',
+    "submit":     'button[type="submit"], input[type="submit"]',
     "cloudflare_indicators": [
-        'iframe[src*="challenges.cloudflare"]',                                # SELECTOR: cloudflare_iframe
-        '#cf-challenge-running',                                               # SELECTOR: cloudflare_challenge
-        'div[class*="cf-turnstile"]',                                          # SELECTOR: cloudflare_turnstile
-        '#challenge-form',                                                     # SELECTOR: cloudflare_form
+        'iframe[src*="challenges.cloudflare"]',
+        '#cf-challenge-running',
+        'div[class*="cf-turnstile"]',
+        '#challenge-form',
     ],
 }
 
 
 class WTABot:
-    """Bot async para registro en World Travel Awards con selectores reales."""
+    """Bot SINCRÓNICO para registro en World Travel Awards."""
 
-    def __init__(self, ctx_id, page, record, vpn_server=None):
-        self.ctx_id = ctx_id              # Identificador 1/2/3
-        self.page = page                  # Página ya abierta (del OutlookBot)
-        self.record = record              # Dict con datos del Excel
-        self.vpn_server = vpn_server      # Servidor VPN activo (para seleccionar país)
+    def __init__(self, ctx_id, driver, record, vpn_server=None):
+        self.ctx_id = ctx_id
+        self.driver = driver
+        self.record = record
+        self.vpn_server = vpn_server
 
-    # ═══════════════════════════════════════════════════════════
-    # FLUJO PRINCIPAL
-    # ═══════════════════════════════════════════════════════════
-
-    async def register(self):
+    def register(self):
         """
-        Flujo de registro en World Travel Awards:
-        1. Navegar → 2. Cloudflare? → 3. Your Details (nombre, apellido, país)
-        → 4. Login Details (email, password) → 5. IGNORAR checkboxes
-        → 6. Pausa reCAPTCHA → 7. Click SUBMIT → 8. Verificar
+        Flujo: navegar → Cloudflare? → nombre/apellido/país
+        → email/contraseña → reCAPTCHA → SUBMIT → verificar
         """
-        self._log("🚀 Iniciando registro en World Travel Awards (Modo Humanizado)...")
+        self._log("🚀 Iniciando registro en World Travel Awards...")
 
         try:
-            # ─── Paso 1: Navegar a WTA Register ────────────────
-            if SYSTEM_CONFIG["wta_url"] not in self.page.url:
-                await self.page.goto(
-                    SYSTEM_CONFIG["wta_url"],
-                    wait_until="domcontentloaded"
-                )
-            else:
-                try:
-                    await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
-                except Exception:
-                    pass
-            self._log("📄 Página de registro WTA cargada")
-            await self._random_delay(1.5, 3.0)  # Simular tiempo de lectura/carga inicial
+            # Paso 1: Navegar a WTA
+            if SYSTEM_CONFIG["wta_url"] not in self.driver.current_url:
+                self.driver.get(SYSTEM_CONFIG["wta_url"])
+            self._log("📄 Página WTA cargada")
+            random_delay(1.5, 3.0)
 
-            # ─── Paso 2: Detectar Cloudflare ───────────────────
-            await self._handle_cloudflare()
+            # Paso 2: Detectar Cloudflare
+            self._handle_cloudflare()
 
-            # ─── Paso 3: YOUR DETAILS — First Name ─────────────
+            # Paso 3: Nombre
             nombre = self.record.get("nombre", "")
-            await self.page.wait_for_selector(
-                WTA_SELECTORS["first_name"],
-                state="visible",
-                timeout=15000
-            )
-            await self._random_delay(1.0, 2.5)  # Simular pausa antes de empezar a escribir
-            await self._human_type(WTA_SELECTORS["first_name"], nombre)
+            fn_el = wait_for_element(self.driver, WTA_SELECTORS["first_name"], timeout=15)
+            random_delay(1.0, 2.5)
+            human_type(self.driver, fn_el, nombre)
             self._log(f"👤 First Name: {nombre}")
-            await self._random_delay(0.8, 1.8)  # Simular pausa entre campos
+            random_delay(0.8, 1.8)
 
-            # ─── Paso 4: YOUR DETAILS — Last Name ──────────────
+            # Paso 4: Apellido
             apellidos = self.record.get("apellidos", "")
-            await self._human_type(WTA_SELECTORS["last_name"], apellidos)
+            ln_el = find_element_multi(self.driver, WTA_SELECTORS["last_name"])
+            if ln_el:
+                human_type(self.driver, ln_el, apellidos)
             self._log(f"👤 Last Name: {apellidos}")
-            await self._random_delay(1.2, 2.4)  # Simular pausa larga antes de cambiar de sección
+            random_delay(1.2, 2.4)
 
-            # ─── Paso 5: YOUR DETAILS — Country/Territory ──────
-            await self._select_country()
-            await self._random_delay(1.0, 2.2)
+            # Paso 5: País
+            self._select_country()
+            random_delay(1.0, 2.2)
 
-            # ─── Paso 6: LOGIN DETAILS — Email ─────────────────
-            correo = self.record.get("correo_creado", "")
-            if not correo or not correo.strip():
-                correo = self.record.get("correo", "")
-            await self._human_type(WTA_SELECTORS["email"], correo)
+            # Paso 6: Email
+            correo = self.record.get("correo_creado", "") or self.record.get("correo", "")
+            email_el = find_element_multi(self.driver, WTA_SELECTORS["email"])
+            if email_el:
+                human_type(self.driver, email_el, correo)
             self._log(f"📧 Email: {correo}")
-            await self._random_delay(0.8, 1.8)
+            random_delay(0.8, 1.8)
 
-            # ─── Paso 7: LOGIN DETAILS — Password ──────────────
+            # Paso 7: Contraseña
             contraseña = self.record.get("contraseña", "")
-            await self._human_type(WTA_SELECTORS["password"], contraseña)
+            pw_el = find_element_multi(self.driver, WTA_SELECTORS["password"])
+            if pw_el:
+                human_type(self.driver, pw_el, contraseña)
             self._log("🔒 Contraseña ingresada")
-            await self._random_delay(1.5, 2.8)  # Simular revisión general del formulario
-            
-            self._log("✅ Auto-rellenado de datos en WTA completado con éxito", "success")
-            
-            # ─── Paso 8: RESOLUCIÓN DE RECAPTCHA (2CAPTCHA) o FALLBACK MANUAL ───
-            two_captcha_key = SYSTEM_CONFIG.get("two_captcha_api_key", "")
-            
-            recaptcha_resolved = False
-            if two_captcha_key and two_captcha_key.strip():
-                try:
-                    self._log("🧩 2Captcha API Key detectada. Iniciando bypass automático...")
-                    
-                    # 1. Extraer dinámicamente el sitekey
-                    self._log("🔍 Buscando reCAPTCHA sitekey en la página...")
-                    iframe_el = await self.page.wait_for_selector(WTA_SELECTORS["recaptcha_iframe"], timeout=10000)
-                    iframe_src = await iframe_el.get_attribute("src")
-                    
-                    # Buscar el parámetro 'k' en la URL del iframe
-                    import urllib.parse as urlparse
-                    parsed_url = urlparse.urlparse(iframe_src)
-                    queries = urlparse.parse_qs(parsed_url.query)
-                    sitekey = queries.get("k", [None])[0]
-                    
-                    if not sitekey:
-                        raise ValueError("No se pudo extraer el sitekey del iframe de Google.")
-                        
-                    self._log(f"🔑 Sitekey de reCAPTCHA detectado: {sitekey}")
-                    
-                    # 2. Inicializar Solver
-                    solver = CaptchaSolver(api_key=two_captcha_key)
-                    
-                    # 3. Solicitar solución de Captcha
-                    page_url = self.page.url
-                    token = await solver.solve_recaptcha(sitekey, page_url)
-                    
-                    if token:
-                        self._log("💉 Inyectando token en el DOM y disparando callbacks de reCAPTCHA...", "success")
-                        
-                        # Inyectar el token en el text-area oculto
-                        await self.page.evaluate(f'document.getElementById("g-recaptcha-response").value = "{token}"')
-                        
-                        # Buscar y disparar los callbacks internos de Google
-                        callback_script = """
-                        (token) => {
-                            if (typeof ___grecaptcha_cfg !== 'undefined') {
-                                for (const client of Object.values(___grecaptcha_cfg.clients)) {
-                                    for (const item of Object.values(client)) {
-                                        if (item && typeof item.callback === 'function') {
-                                            item.callback(token);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        """
-                        await self.page.evaluate(callback_script, token)
-                        
-                        recaptcha_resolved = True
-                        self._log("✅ reCAPTCHA resuelto automáticamente con éxito.", "success")
-                        await self._random_delay(1.0, 2.0)
-                    else:
-                        self._log("❌ Falló la resolución del captcha vía 2Captcha.", "error")
-                except Exception as cap_err:
-                    self._log(f"⚠ Excepción al procesar 2Captcha: {cap_err}", "warning")
-                    
-            if not recaptcha_resolved:
-                # ─── FALLBACK MANUAL ──────────────────────────────
-                self._log("🔧 Modo Manual: Por favor, marca las casillas, resuelve el reCAPTCHA físicamente en el navegador y haz clic en SUBMIT.", "warning")
-                return True
-                
-            # ─── Paso 9: Clic en SUBMIT automáticamente si se resolvió ───
-            self._log("🚀 Haciendo clic automático en SUBMIT para completar registro...")
-            await self.page.click(WTA_SELECTORS["submit"])
-            await self._random_delay(3.0, 5.0)
-            
-            # Verificar si caímos en la pantalla de Cloudflare Turnstile después de enviar el formulario
-            await self._handle_turnstile_post_submit()
+            random_delay(1.5, 2.8)
 
-            # Verificar si se completó con éxito
-            await self._verify_registration()
+            self._log("✅ Formulario WTA rellenado con éxito", "success")
+
+            # Paso 8: reCAPTCHA — intentar con 2Captcha o dejar manual
+            recaptcha_resolved = self._try_resolve_recaptcha()
+
+            if not recaptcha_resolved:
+                self._log("🔧 Modo Manual: resuelve el reCAPTCHA y haz clic en SUBMIT.", "warning")
+                return True
+
+            # Paso 9: SUBMIT automático
+            self._log("🚀 Haciendo clic en SUBMIT...")
+            submit_btn = find_element_multi(self.driver, WTA_SELECTORS["submit"])
+            if submit_btn:
+                click_element(self.driver, submit_btn)
+            random_delay(3.0, 5.0)
+
+            # Verificar Cloudflare Turnstile post-submit
+            self._handle_turnstile_post_submit()
+
+            # Verificar éxito
+            self._verify_registration()
             return True
 
         except Exception as e:
-            self._log(f"❌ Error en registro WTA: {e}", "error")
+            self._log(f"❌ Error en WTA: {e}", "error")
             raise
 
     # ═══════════════════════════════════════════════════════════
-    # SELECCIÓN DE PAÍS SEGÚN VPN / GEOLOCALIZACIÓN IP RESIDENCIAL
+    # SELECCIÓN DE PAÍS
     # ═══════════════════════════════════════════════════════════
 
-    async def _select_country(self):
-        """
-        Detecta dinámicamente el país del proxy residencial mediante geolocalización IP
-        y lo selecciona en el dropdown del formulario de registro de WTA.
-        """
-        self._log("🔍 Detectando país de la conexión vía IP Geolocation...")
+    def _select_country(self):
+        """Detecta país por IP/VPN y lo selecciona en el dropdown."""
+        self._log("🔍 Detectando país de la conexión...")
         country = None
+
         try:
-            # Consultar geolocalización a través de la propia página (usa el proxy de forma nativa)
-            ip_data = await self.page.evaluate("""
-                async () => {
-                    try {
-                        const res = await fetch('https://ipapi.co/json/');
-                        return await res.json();
-                    } catch(e) {
-                        return null;
-                    }
+            ip_data = self.driver.execute_script("""
+                var xhr = new XMLHttpRequest();
+                xhr.open('GET', 'https://ipapi.co/json/', false);
+                xhr.send(null);
+                if (xhr.status === 200) {
+                    try { return JSON.parse(xhr.responseText); }
+                    catch(e) { return null; }
                 }
+                return null;
             """)
-            if ip_data and "country_name" in ip_data:
+            if ip_data and isinstance(ip_data, dict) and "country_name" in ip_data:
                 country = ip_data["country_name"]
                 self._log(f"🌍 País detectado por IP: {country}", "success")
         except Exception as e:
-            self._log(f"⚠ Error al geolocalizar IP: {e}", "warning")
+            self._log(f"⚠ Error al geolocalizar: {e}", "warning")
 
-        # Fallback si falla la geolocalización: usar mapeo de VPN_TO_COUNTRY
         if not country and self.vpn_server:
-            # Si vpn_server es un host IP (Asocks), omitimos el mapeo de nombres de VPN de ExpressVPN
-            if not self.vpn_server.replace(".", "").isdigit():
-                server_key = self.vpn_server.lower().strip()
+            if not str(self.vpn_server).replace(".", "").isdigit():
+                server_key = str(self.vpn_server).lower().strip()
                 country = VPN_TO_COUNTRY.get(server_key)
                 if not country:
-                    for vpn_key, country_name in VPN_TO_COUNTRY.items():
-                        if vpn_key in server_key or server_key in vpn_key:
-                            country = country_name
+                    for k, v in VPN_TO_COUNTRY.items():
+                        if k in server_key or server_key in k:
+                            country = v
                             break
 
         if not country:
-            self._log("⚠ No se pudo determinar el país del proxy/VPN — dejando España por defecto o manual", "warning")
+            self._log("⚠ País no determinado — usando España por defecto", "warning")
             country = "Spain"
 
         try:
-            # Simular comportamiento humano: hacer click en el select para abrir el desplegable
-            await self.page.click(WTA_SELECTORS["country"])
-            await self._random_delay(0.5, 1.2)  # Esperar a que se despliegue
-            
-            await self.page.select_option(
-                WTA_SELECTORS["country"],
-                label=country
-            )
-            self._log(f"🌍 País seleccionado en WTA: {country}", "success")
-        except Exception:
-            try:
-                await self.page.select_option(
-                    WTA_SELECTORS["country"],
-                    value=country
-                )
-                self._log(f"🌍 País seleccionado en WTA (por value): {country}", "success")
-            except Exception:
-                self._log(f"⚠ País '{country}' no encontrado en el select de WTA — déjalo manual", "warning")
+            click_element(self.driver, WTA_SELECTORS["country"])
+            random_delay(0.5, 1.2)
+            if select_option_by_label(self.driver, WTA_SELECTORS["country"], country):
+                self._log(f"🌍 País seleccionado: {country}", "success")
+            else:
+                self._log(f"⚠ País '{country}' no encontrado en el select", "warning")
+        except Exception as e:
+            self._log(f"⚠ Error al seleccionar país: {e}", "warning")
 
-    async def _handle_turnstile_post_submit(self):
-        """
-        Detecta de forma proactiva si tras el submit caímos en un bucle/desafío de Turnstile.
-        Intenta resolverlo vía 2Captcha Turnstile Solver o alerta al operador en la GUI.
-        """
-        is_turnstile_visible = False
-        for selector in WTA_SELECTORS["cloudflare_indicators"]:
-            try:
-                el = await self.page.wait_for_selector(selector, state="visible", timeout=3000)
-                if el:
-                    is_turnstile_visible = True
-                    break
-            except Exception:
-                continue
+    # ═══════════════════════════════════════════════════════════
+    # RECAPTCHA
+    # ═══════════════════════════════════════════════════════════
 
-        if not is_turnstile_visible:
+    def _try_resolve_recaptcha(self):
+        """Intenta resolver el reCAPTCHA con 2Captcha si hay API key."""
+        api_key = SYSTEM_CONFIG.get("two_captcha_api_key", "").strip()
+        if not api_key:
             return False
 
-        self._log("🛡️ [Cloudflare Turnstile] ¡Desafío de seguridad detectado post-submit!", "warning")
-        
-        # Intentar bypass automático vía 2Captcha
-        two_captcha_key = SYSTEM_CONFIG.get("two_captcha_api_key", "")
-        if two_captcha_key and two_captcha_key.strip():
-            try:
-                self._log("🧩 Iniciando bypass automático de Cloudflare Turnstile con 2Captcha...")
-                sitekey = await self.page.evaluate("""
-                    () => {
-                        const el = document.querySelector('.cf-turnstile, [data-sitekey]');
-                        if (el) return el.getAttribute('data-sitekey');
-                        const iframes = Array.from(document.querySelectorAll('iframe[src*="challenges.cloudflare.com"]'));
-                        for (const iframe of iframes) {
-                            const src = iframe.getAttribute('src');
-                            const match = src.match(/sitekey=([a-zA-Z0-9_-]+)/);
-                            if (match) return match[1];
+        try:
+            self._log("🔍 Buscando reCAPTCHA sitekey...")
+            iframe_el = find_element_multi(self.driver, WTA_SELECTORS["recaptcha_iframe"])
+            if not iframe_el:
+                return False
+
+            iframe_src = iframe_el.get_attribute("src") or ""
+            import urllib.parse as urlparse
+            parsed = urlparse.urlparse(iframe_src)
+            queries = urlparse.parse_qs(parsed.query)
+            sitekey = queries.get("k", [None])[0]
+
+            if not sitekey:
+                raise ValueError("Sitekey no encontrado en el iframe de reCAPTCHA")
+
+            self._log(f"🔑 Sitekey: {sitekey}")
+
+            from src.captcha_solver import solve_recaptcha_sync
+            page_url = self.driver.current_url
+            token = solve_recaptcha_sync(api_key, sitekey, page_url)
+
+            if token:
+                self._log("💉 Inyectando token de reCAPTCHA...", "success")
+                self.driver.execute_script(
+                    'document.getElementById("g-recaptcha-response").value = arguments[0];',
+                    token
+                )
+                # Disparar callbacks internos de Google
+                self.driver.execute_script("""
+                    var token = arguments[0];
+                    if (typeof ___grecaptcha_cfg !== 'undefined') {
+                        for (var k in ___grecaptcha_cfg.clients) {
+                            var c = ___grecaptcha_cfg.clients[k];
+                            for (var j in c) {
+                                if (c[j] && typeof c[j].callback === 'function') {
+                                    c[j].callback(token);
+                                }
+                            }
                         }
-                        return null;
                     }
-                """)
-                
-                if not sitekey:
-                    sitekey = "0x4AAAAAAADnPIDROo2N_5nF"  # Fallback de sitekey general de WTA
-                    self._log("🔍 No se extrajo sitekey dinámico, usando sitekey de respaldo...", "dim")
+                """, token)
+                self._log("✅ reCAPTCHA resuelto automáticamente.", "success")
+                random_delay(1.0, 2.0)
+                return True
+            else:
+                self._log("❌ 2Captcha no resolvió el reCAPTCHA.", "error")
+        except Exception as e:
+            self._log(f"⚠ Error con 2Captcha en WTA: {e}", "warning")
 
-                self._log(f"🔑 Sitekey de Turnstile obtenido: {sitekey}")
-                solver = CaptchaSolver(api_key=two_captcha_key)
-                page_url = self.page.url
-                
-                token = await solver.solve_turnstile(sitekey, page_url)
-                if token:
-                    self._log("💉 Inyectando token de Turnstile en el DOM y enviando...", "success")
-                    await self.page.evaluate(f"""
-                        (token) => {{
-                            const inputs = document.querySelectorAll('input[name="cf-turnstile-response"], [name="g-recaptcha-response"]');
-                            inputs.forEach(i => i.value = token);
-                            const form = document.querySelector('#challenge-form, form');
-                            if (form) form.submit();
-                        }}
-                    """, token)
-                    await self._random_delay(5.0, 8.0)
-                    return True
-                else:
-                    self._log("❌ Falló la resolución de Turnstile vía 2Captcha.", "error")
-            except Exception as e:
-                self._log(f"⚠ Excepción en bypass de Turnstile: {e}", "warning")
-
-        # Fallback manual interactivo en la GUI
-        self._log("🔧 [Bucle de Turnstile] Por favor, resuelve la casilla 'Verifique que es un ser humano' manualmente en el navegador.", "warning")
-        response = await await_operator_confirmation(
-            self.ctx_id,
-            "wta_manual",
-            f"  [{colorize(f'Contexto {self.ctx_id}', 'bold')}] "
-            f"{colorize('🛡️ Cloudflare Turnstile activo — resuélvelo manualmente en la pestaña y confirma aquí.', 'warning')}\n"
-        )
-        if response == "cancel" or self.ctx_id in CANCEL_REQUESTS:
-            raise ValueError("CANCELLED")
-        
-        return True
+        return False
 
     # ═══════════════════════════════════════════════════════════
-    # CLOUDFLARE HANDLER
+    # CLOUDFLARE
     # ═══════════════════════════════════════════════════════════
 
-    async def _handle_cloudflare(self):
-        """Detecta Cloudflare y pausa para intervención manual."""
+    def _handle_cloudflare(self):
+        """Detecta Cloudflare y pausa para resolución manual."""
         for selector in WTA_SELECTORS["cloudflare_indicators"]:
             try:
-                element = await self.page.wait_for_selector(
-                    selector, state="visible", timeout=3000
-                )
-                if element:
+                els = self.driver.find_elements(By.CSS_SELECTOR, selector)
+                if any(e.is_displayed() for e in els):
                     self._log("🛡 Cloudflare detectado", "warning")
-
-                    response = await await_operator_confirmation(
-                        self.ctx_id,
-                        "cloudflare",
-                        f"\n  [{colorize(f'Contexto {self.ctx_id}', 'bold')}] "
-                        f"{colorize('🛡 Cloudflare — resuelve y confirma', 'warning')}\n"
+                    resp = operator_confirmation_sync(
+                        self.ctx_id, "cloudflare",
+                        f"\n  [Contexto {self.ctx_id}] 🛡 Cloudflare — resuelve y confirma\n"
                     )
-                    if response == "cancel" or self.ctx_id in CANCEL_REQUESTS:
+                    if resp == "cancel" or self.ctx_id in CANCEL_REQUESTS:
                         raise ValueError("CANCELLED")
-
                     self._log("✅ Cloudflare resuelto por operador", "success")
-                    await self._random_delay(2, 3)
+                    random_delay(2.0, 3.0)
                     return
-            except Exception as e:
-                if str(e) == "CANCELLED":
-                    raise
-                continue
+            except ValueError:
+                raise
+            except Exception:
+                pass
 
-    # ═══════════════════════════════════════════════════════════
-    # VERIFICACIÓN DE REGISTRO
-    # ═══════════════════════════════════════════════════════════
-
-    async def _verify_registration(self):
-        """Verifica si el registro fue exitoso."""
-        success_indicators = [
-            'text="Thank you"',                                # SELECTOR: wta_success_1
-            'text="successfully"',                             # SELECTOR: wta_success_2
-            'text="Welcome"',                                  # SELECTOR: wta_success_3
-            'text="verify"',                                   # SELECTOR: wta_success_4
-            '.success, .alert-success',                        # SELECTOR: wta_success_class
-        ]
-
-        for selector in success_indicators:
+    def _handle_turnstile_post_submit(self):
+        """Detecta Cloudflare Turnstile post-submit y lo maneja."""
+        for selector in WTA_SELECTORS["cloudflare_indicators"]:
             try:
-                element = await self.page.wait_for_selector(
-                    selector, state="visible", timeout=5000
-                )
-                if element:
-                    self._log("✅ Registro verificado exitosamente", "success")
+                els = self.driver.find_elements(By.CSS_SELECTOR, selector)
+                if any(e.is_displayed() for e in els):
+                    self._log("🛡️ Cloudflare Turnstile post-submit detectado!", "warning")
+                    api_key = SYSTEM_CONFIG.get("two_captcha_api_key", "").strip()
+                    if api_key:
+                        try:
+                            sitekey = self.driver.execute_script("""
+                                var el = document.querySelector('.cf-turnstile, [data-sitekey]');
+                                if (el) return el.getAttribute('data-sitekey');
+                                var iframes = document.querySelectorAll('iframe[src*="challenges.cloudflare.com"]');
+                                for (var i=0;i<iframes.length;i++){
+                                    var m = (iframes[i].getAttribute('src')||'').match(/sitekey=([a-zA-Z0-9_-]+)/);
+                                    if(m) return m[1];
+                                }
+                                return null;
+                            """)
+                            if not sitekey:
+                                sitekey = "0x4AAAAAAADnPIDROo2N_5nF"
+
+                            from src.captcha_solver import solve_turnstile_sync
+                            token = solve_turnstile_sync(api_key, sitekey, self.driver.current_url)
+                            if token:
+                                self.driver.execute_script("""
+                                    var t=arguments[0];
+                                    var inputs=document.querySelectorAll(
+                                        'input[name="cf-turnstile-response"],[name="g-recaptcha-response"]');
+                                    for(var i=0;i<inputs.length;i++) inputs[i].value=t;
+                                    var form=document.querySelector('#challenge-form,form');
+                                    if(form) form.submit();
+                                """, token)
+                                random_delay(5.0, 8.0)
+                                return True
+                        except Exception as e:
+                            self._log(f"⚠ Error en bypass Turnstile: {e}", "warning")
+
+                    resp = operator_confirmation_sync(
+                        self.ctx_id, "wta_manual",
+                        f"  [Contexto {self.ctx_id}] 🛡️ Turnstile activo — resuélvelo manualmente.\n"
+                    )
+                    if resp == "cancel" or self.ctx_id in CANCEL_REQUESTS:
+                        raise ValueError("CANCELLED")
+                    return True
+            except ValueError:
+                raise
+            except Exception:
+                pass
+        return False
+
+    # ═══════════════════════════════════════════════════════════
+    # VERIFICACIÓN
+    # ═══════════════════════════════════════════════════════════
+
+    def _verify_registration(self):
+        """Verifica si el registro en WTA fue exitoso."""
+        success_selectors = ['.success', '.alert-success', '.thank-you']
+        success_texts = ["thank you", "successfully", "welcome", "verify"]
+
+        for sel in success_selectors:
+            try:
+                el = find_element_multi(self.driver, sel)
+                if el:
+                    self._log("✅ Registro WTA verificado.", "success")
                     return True
             except Exception:
-                continue
+                pass
 
-        self._log("⚠ No se pudo verificar automáticamente — revisar visualmente", "warning")
+        try:
+            body = self.driver.page_source.lower()
+            if any(t in body for t in success_texts):
+                self._log("✅ Registro WTA verificado (texto en body).", "success")
+                return True
+        except Exception:
+            pass
+
+        self._log("⚠ No se pudo verificar automáticamente el registro WTA", "warning")
         return True
 
     # ═══════════════════════════════════════════════════════════
     # UTILIDADES
     # ═══════════════════════════════════════════════════════════
 
-    async def _human_type(self, selector, text):
-        """Escribe texto simulando pulsaciones de teclado humanas con pequeños retrasos aleatorios."""
-        await self.page.wait_for_selector(selector, state="visible")
-        # Simular clicks e interacciones reales de enfoque
-        await self.page.click(selector)
-        await self.page.focus(selector)
-        
-        # Limpiar el valor actual si existiese
-        await self.page.fill(selector, "")
-        await self._random_delay(0.2, 0.6)
-        
-        # Escribir carácter por carácter con delays aleatorios realistas
-        for char in text:
-            await self.page.type(selector, char)
-            # Retraso realista entre pulsaciones (de 45ms a 160ms)
-            await asyncio.sleep(random.uniform(0.045, 0.160))
-
-    async def _random_delay(self, min_sec, max_sec):
-        """Espera un tiempo aleatorio para simular comportamiento humano."""
-        delay = random.uniform(min_sec, max_sec)
-        await asyncio.sleep(delay)
-
     def _log(self, message, level="info"):
-        """Imprime un mensaje con el identificador del contexto."""
         prefix = colorize(f"[Contexto {self.ctx_id}]", "bold")
-        msg = colorize(message, level)
-        print(f"  {prefix} {msg}")
+        print(f"  {prefix} {colorize(message, level)}")

@@ -1,9 +1,9 @@
 """
 ╔══════════════════════════════════════════════════════════════╗
-║          🕵️‍♂️ MAIN_GUI — INTERFAZ GRÁFICA DEL SISTEMA         ║
-║     Web Dashboard Local · Carga e Interacción Web Nativa     ║
-║     Modo de uno en uno / 3 en 3 · Confirmaciones Web         ║
-╚═══════════════════════════════════════════════════════════╝
+║          🕵️  MAIN_GUI — INTERFAZ GRÁFICA DEL SISTEMA         ║
+║     Web Dashboard Local · undetected-chromedriver + Selenium ║
+║     Anti-Detección Total · 3 contextos paralelos · ExpressVPN ║
+╚══════════════════════════════════════════════════════════════╝
 """
 
 import io
@@ -150,13 +150,11 @@ class AutomationState:
         return True
 
     def _execution_thread(self, batch):
-        print(colorize(f"🚀 Iniciando Fase 1 (Creación de Outlook) para {len(batch)} registros...", "info"))
-        
-        # Limpiar cancelaciones anteriores
+        print(colorize(f"🚀 Iniciando Fase 1 (Outlook) con UC para {len(batch)} registros...", "info"))
+
         from src.config import CANCEL_REQUESTS
         CANCEL_REQUESTS.clear()
-        
-        # Mapear contextos activos (1-based index)
+
         self.active_contexts = {
             idx + 1: {
                 "row_idx": record["row_idx"],
@@ -166,40 +164,52 @@ class AutomationState:
             }
             for idx, record in enumerate(batch)
         }
-        
+
         try:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
 
-            # Ejecutar Fase 1 (Outlook) en paralelo para los registros del lote
-            tasks = []
-            for record in batch:
-                row_idx = record["row_idx"]
-                tasks.append(run_outlook_phase_for_row(row_idx, self.browser_type, record))
+            # run_outlook_phase_for_row es async y lanza drivers UC en executors.
+            # gather los ejecuta en paralelo; cada uno puede bloquearse en
+            # operator_confirmation_sync (threading.Event) sin congelar el loop.
+            tasks = [
+                run_outlook_phase_for_row(record["row_idx"], self.browser_type, record)
+                for record in batch
+            ]
+            results = loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
 
-            loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+            # Loguear errores individuales
+            for i, res in enumerate(results):
+                if isinstance(res, Exception):
+                    print(colorize(f"  ⚠ Contexto {i+1} terminó con error: {res}", "warning"))
 
-            # Guardar los correos finales obtenidos en el Excel (sync)
-            for record in batch:
-                row_idx = record["row_idx"]
-                correo_final = record.get("correo")
-                if correo_final and excel._sheet and excel._column_map:
-                    correo_col = excel._column_map.get("correo")
-                    if correo_col:
-                        excel._sheet.cell(row=row_idx, column=correo_col, value=correo_final)
-                    # Sincronizar correo_separado
-                    separado_col = excel._column_map.get("correo_separado")
-                    if separado_col:
-                        local_part = correo_final.split("@")[0] if "@" in correo_final else correo_final
-                        excel._sheet.cell(row=row_idx, column=separado_col, value=local_part)
-            
-            if excel._workbook and excel._file_path:
+            # Guardar correos finales (correo_creado) en el Excel
+            if excel._sheet and excel._column_map and excel._workbook:
+                for record in batch:
+                    row_idx = record["row_idx"]
+                    correo_final = record.get("correo_creado") or record.get("correo", "")
+                    if not correo_final:
+                        continue
+                    # Columna correo
+                    col = excel._column_map.get("correo")
+                    if col:
+                        excel._sheet.cell(row=row_idx, column=col, value=correo_final)
+                    # Columna correo_creado
+                    col_c = excel._column_map.get("correo_creado")
+                    if col_c:
+                        excel._sheet.cell(row=row_idx, column=col_c, value=correo_final)
+                    # Columna correo_separado
+                    col_s = excel._column_map.get("correo_separado")
+                    if col_s:
+                        local = correo_final.split("@")[0] if "@" in correo_final else correo_final
+                        excel._sheet.cell(row=row_idx, column=col_s, value=local)
+
                 excel._workbook.save(excel._file_path)
 
             excel.reload()
             excel.analyze()
-            print(colorize("✅ Fase 1 (Outlook) finalizada. Los datos iniciales están ingresados.", "success"))
-            print(colorize("🔑 Resuelve los CAPTCHAs en el navegador y luego haz clic en 'Rellenar WTA' en la web.", "info"))
+            print(colorize("✅ Fase 1 (Outlook/UC) finalizada.", "success"))
+            print(colorize("🔑 Los navegadores siguen abiertos. Usa 'Rellenar WTA' cuando estén listos.", "info"))
         except Exception as e:
             print(colorize(f"❌ Error en hilo de automatización: {e}", "error"))
         finally:
@@ -614,7 +624,7 @@ HTML_DASHBOARD = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>🕵️‍♂️ Panel de Control — Automatización Real Incógnito</title>
+    <title>🛡️ Panel de Control — Automatización UC Anti-Detección</title>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -1287,7 +1297,7 @@ HTML_DASHBOARD = """
 <body>
 
     <header>
-        <h1>🕵️‍♂️ PANEL DE CONTROL — MODO INCÓGNITO REAL</h1>
+        <h1>🛡️ PANEL DE CONTROL — UC ANTI-DETECCIÓN</h1>
         <div class="header-actions">
             <span id="vpn-status" style="font-size: 13px; color: var(--text-muted); display: flex; align-items: center; gap: 8px;">
                 🌐 IP Pública: <strong id="current-ip" style="color: var(--accent-cyan);">Cargando...</strong>

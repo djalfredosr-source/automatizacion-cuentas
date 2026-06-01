@@ -209,3 +209,200 @@ class CaptchaSolver:
         print(colorize("  [2Captcha] ❌ Tiempo de espera agotado (Timeout) sin respuesta de Turnstile.", "error"))
         return None
 
+
+# ═══════════════════════════════════════════════════════════════
+# VERSIONES SINCRÓNICAS PARA USO EN HILOS DE SELENIUM
+# ═══════════════════════════════════════════════════════════════
+
+def solve_recaptcha_sync(api_key, sitekey, page_url):
+    """
+    Resuelve reCAPTCHA V2 con 2Captcha de forma sincrónica (sin asyncio).
+    Para uso desde hilos de Selenium.
+    """
+    import urllib.request
+    import urllib.parse
+    import json
+    import time
+
+    if not api_key or not api_key.strip():
+        print(colorize("  [2Captcha] ❌ API Key no configurada.", "error"))
+        return None
+
+    params = urllib.parse.urlencode({
+        "key": api_key,
+        "method": "userrecaptcha",
+        "googlekey": sitekey,
+        "pageurl": page_url,
+        "json": 1
+    }).encode("utf-8")
+
+    try:
+        req = urllib.request.Request(
+            "http://2captcha.com/in.php",
+            data=params,
+            method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            res = json.loads(resp.read().decode())
+
+        if str(res.get("status")) != "1":
+            print(colorize(f"  [2Captcha] ❌ Error al enviar: {res.get('request')}", "error"))
+            return None
+
+        task_id = res.get("request")
+        print(colorize(f"  [2Captcha] ⏳ reCAPTCHA enviado. ID: {task_id}", "info"))
+
+        poll_params = urllib.parse.urlencode({
+            "key": api_key,
+            "action": "get",
+            "id": task_id,
+            "json": 1
+        })
+
+        for attempt in range(35):
+            time.sleep(5)
+            poll_req = urllib.request.Request(
+                f"http://2captcha.com/res.php?{poll_params}",
+                method="GET"
+            )
+            try:
+                with urllib.request.urlopen(poll_req, timeout=15) as r:
+                    check = json.loads(r.read().decode())
+                if str(check.get("status")) == "1":
+                    print(colorize("  [2Captcha] ✅ reCAPTCHA resuelto.", "success"))
+                    return check.get("request")
+                elif check.get("request") != "CAPCHA_NOT_READY":
+                    print(colorize(f"  [2Captcha] ❌ Error: {check.get('request')}", "error"))
+                    return None
+                if attempt % 4 == 0:
+                    print(colorize(f"  [2Captcha] ⏳ Esperando... (intento {attempt + 1})", "dim"))
+            except Exception:
+                pass
+
+    except Exception as e:
+        print(colorize(f"  [2Captcha] ❌ Error de red: {e}", "error"))
+
+    print(colorize("  [2Captcha] ❌ Timeout en reCAPTCHA.", "error"))
+    return None
+
+
+def solve_funcaptcha_sync(api_key, public_key, page_url, subdomain=None, blob_data=None):
+    """
+    Resuelve FunCaptcha/Arkose Labs con 2Captcha de forma sincrónica.
+    Para uso desde hilos de Selenium.
+    """
+    import urllib.request
+    import json
+    import time
+
+    if not api_key:
+        return None
+
+    task = {
+        "type": "FunCaptchaTaskProxyless",
+        "websiteURL": page_url,
+        "websitePublicKey": public_key,
+    }
+    if subdomain:
+        task["funcaptchaApiJSSubdomain"] = subdomain
+    if blob_data:
+        task["data"] = json.dumps({"blob": blob_data})
+
+    payload = json.dumps({"clientKey": api_key, "task": task}).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.2captcha.com/createTask",
+        data=payload,
+        headers={"Content-Type": "application/json"}
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode())
+        if data.get("errorId") != 0:
+            print(colorize(f"  [2Captcha] ❌ Error al crear tarea: {data.get('errorCode')}", "error"))
+            return None
+        task_id = data.get("taskId")
+        print(colorize(f"  [2Captcha] ⏳ FunCaptcha enviado. ID: {task_id}", "info"))
+    except Exception as e:
+        print(colorize(f"  [2Captcha] ❌ Error de red al crear tarea: {e}", "error"))
+        return None
+
+    # Polling
+    time.sleep(15)  # Espera inicial recomendada por 2Captcha
+    poll_payload = json.dumps({"clientKey": api_key, "taskId": task_id}).encode("utf-8")
+
+    for attempt in range(24):
+        poll_req = urllib.request.Request(
+            "https://api.2captcha.com/getTaskResult",
+            data=poll_payload,
+            headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(poll_req, timeout=30) as r:
+                result = json.loads(r.read().decode())
+            if result.get("status") == "ready":
+                token = result.get("solution", {}).get("token")
+                if token:
+                    print(colorize(f"  [2Captcha] ✅ FunCaptcha resuelto ({len(token)} chars)", "success"))
+                    return token
+                return None
+            elif result.get("errorId") and result.get("errorId") != 0:
+                print(colorize(f"  [2Captcha] ❌ Error permanente: {result.get('errorCode')}", "error"))
+                return None
+        except Exception:
+            pass
+        time.sleep(5)
+
+    print(colorize("  [2Captcha] ❌ Timeout en FunCaptcha.", "error"))
+    return None
+
+
+def solve_turnstile_sync(api_key, sitekey, page_url):
+    """
+    Resuelve Cloudflare Turnstile con 2Captcha de forma sincrónica.
+    """
+    import urllib.request
+    import urllib.parse
+    import json
+    import time
+
+    if not api_key:
+        return None
+
+    params = urllib.parse.urlencode({
+        "key": api_key,
+        "method": "turnstile",
+        "sitekey": sitekey,
+        "pageurl": page_url,
+        "json": 1
+    }).encode("utf-8")
+
+    try:
+        req = urllib.request.Request("http://2captcha.com/in.php", data=params, method="POST")
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            res = json.loads(resp.read().decode())
+        if str(res.get("status")) != "1":
+            return None
+        task_id = res.get("request")
+        print(colorize(f"  [2Captcha] ⏳ Turnstile enviado. ID: {task_id}", "info"))
+
+        poll_params = urllib.parse.urlencode({
+            "key": api_key, "action": "get", "id": task_id, "json": 1
+        })
+        for _ in range(35):
+            time.sleep(5)
+            poll_req = urllib.request.Request(
+                f"http://2captcha.com/res.php?{poll_params}", method="GET"
+            )
+            with urllib.request.urlopen(poll_req, timeout=15) as r:
+                check = json.loads(r.read().decode())
+            if str(check.get("status")) == "1":
+                print(colorize("  [2Captcha] ✅ Turnstile resuelto.", "success"))
+                return check.get("request")
+            elif check.get("request") != "CAPCHA_NOT_READY":
+                return None
+    except Exception as e:
+        print(colorize(f"  [2Captcha] ❌ Error Turnstile: {e}", "error"))
+
+    return None
+

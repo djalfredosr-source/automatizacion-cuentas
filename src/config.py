@@ -170,9 +170,9 @@ def print_banner():
 {COLORS['header']}{COLORS['bold']}
     ╔══════════════════════════════════════════════════════════════╗
     ║                                                              ║
-    ║     🚀  AUTOMATIZACIÓN MASIVA — Outlook + WTA               ║
-    ║         Playwright Async · 3 Contextos Paralelos             ║
-    ║         ExpressVPN Europa · Excel Manager                    ║
+    ║     🛡️  AUTOMATIZACIÓN MASIVA — Outlook + WTA               ║
+    ║         Undetected-ChromeDriver · 3 Contextos Paralelos      ║
+    ║         Anti-Detección Total · ExpressVPN Europa             ║
     ║                                                              ║
     ╚══════════════════════════════════════════════════════════════╝
 {COLORS['reset']}"""
@@ -245,8 +245,51 @@ async def await_operator_confirmation(ctx_id, step_name, prompt_text):
             return "cancel"
         return res
 
-# Registro de navegadores en ejecución por Fila (row_idx -> {process, port, temp_dir, browser_type})
+# Registro de navegadores en ejecución por Fila (row_idx -> {driver, proxy, detected_ip, ...})
 RUNNING_BROWSERS = {}
+
+
+def operator_confirmation_sync(ctx_id, step_name, prompt_text):
+    """
+    Versión SINCRÓNICA de await_operator_confirmation para uso en hilos de Selenium.
+    Bloquea el hilo OS actual hasta que el operador responda o se cancele.
+    Usa threading.Event en modo GUI, input() en modo CLI.
+    """
+    if GUI_MODE:
+        import threading
+
+        if ctx_id in CANCEL_REQUESTS:
+            return "cancel"
+
+        event = threading.Event()
+        key = f"{ctx_id}_{step_name}"
+        GUI_EVENTS[key] = {
+            "event": event,
+            "status": "pending",
+            "prompt": prompt_text,
+            "response": None
+        }
+
+        event.wait()  # Bloquea el hilo hasta que Flask resuelva el evento
+
+        if key not in GUI_EVENTS:
+            return "cancel"
+
+        result = GUI_EVENTS[key]["response"]
+        try:
+            del GUI_EVENTS[key]
+        except KeyError:
+            pass
+
+        if result == "cancel" or ctx_id in CANCEL_REQUESTS:
+            return "cancel"
+
+        return result
+    else:
+        res = input(prompt_text)
+        if str(res).strip().lower() in ("cancel", "cancelar", "c"):
+            return "cancel"
+        return res
 
 # Cargar settings.json dinámicamente si existe para persistir configuraciones
 import json
